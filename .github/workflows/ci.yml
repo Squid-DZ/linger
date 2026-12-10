@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: 静态检查与移动端导出
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.23.0
+
+      - name: 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26.13.1
+          cache: pnpm
+
+      - name: 安装 JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 完整验证
+        run: pnpm verify
+
+  database:
+    name: PostgreSQL 19 与迁移
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: pgvector/pgvector:pg19
+        env:
+          POSTGRES_DB: linger
+          POSTGRES_USER: linger
+          POSTGRES_PASSWORD: linger
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U linger -d linger"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://linger:linger@localhost:5432/linger
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.23.0
+
+      - name: 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26.13.1
+          cache: pnpm
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 数据库迁移、幂等性与就绪验证
+        run: pnpm verify:db
