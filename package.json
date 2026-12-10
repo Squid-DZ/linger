@@ -1,0 +1,42 @@
+{
+  "name": "linger",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Linger 私人日记与记忆应用",
+  "packageManager": "pnpm@12.23.0",
+  "engines": {
+    "node": ">=26 <27"
+  },
+  "scripts": {
+    "toolchain:check": "node scripts/check-toolchain.mjs",
+    "mobile:config": "node scripts/check-mobile-config.mjs",
+    "dev:api": "pnpm --filter @linger/contracts build && pnpm --filter @linger/api dev",
+    "dev:mobile": "pnpm --filter @linger/mobile start",
+    "build": "pnpm --filter @linger/contracts build && pnpm --filter @linger/api build",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "pnpm --filter @linger/contracts build && pnpm --filter @linger/contracts typecheck && pnpm --filter @linger/api typecheck && pnpm --filter @linger/mobile typecheck",
+    "test": "pnpm --filter @linger/contracts build && pnpm --filter @linger/contracts test && pnpm --filter @linger/api test",
+    "test:db": "pnpm --filter @linger/api test:db",
+    "db:up": "docker compose up -d db",
+    "db:down": "docker compose down",
+    "db:migrate": "pnpm --filter @linger/api db:migrate",
+    "db:verify": "pnpm --filter @linger/api db:verify",
+    "mobile:export": "pnpm --filter @linger/mobile export:android && pnpm --filter @linger/mobile export:ios",
+    "mobile:doctor": "pnpm --filter @linger/mobile doctor",
+    "verify": "pnpm toolchain:check && pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm build && pnpm mobile:config && pnpm mobile:doctor && pnpm mobile:export",
+    "verify:db": "pnpm db:migrate && pnpm db:migrate && pnpm db:verify && pnpm test:db"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "26.6.11",
+    "eslint": "10.16.0",
+    "globals": "17.15.0",
+    "prettier": "3.10.2",
+    "tsx": "4.23.15",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.75.0",
+    "vitest": "5.1.2"
+  }
+}

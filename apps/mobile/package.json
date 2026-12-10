@@ -1,0 +1,27 @@
+{
+  "name": "@linger/mobile",
+  "version": "0.0.0",
+  "private": true,
+  "main": "index.ts",
+  "scripts": {
+    "start": "expo start",
+    "android": "expo start --android",
+    "ios": "expo start --ios",
+    "doctor": "expo-doctor",
+    "config:check": "node ../../scripts/check-mobile-config.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "export:android": "expo export --platform android --output-dir dist/android",
+    "export:ios": "expo export --platform ios --output-dir dist/ios"
+  },
+  "dependencies": {
+    "expo": "58.1.2",
+    "expo-status-bar": "58.0.6",
+    "react": "19.3.0",
+    "react-native": "0.88.2"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.3",
+    "expo-doctor": "1.21.9",
+    "typescript": "6.0.3"
+  }
+}
