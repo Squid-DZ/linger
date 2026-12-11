@@ -4,7 +4,8 @@
 
 **输入**：来自 `specs/002-invite-auth/spec.md` 的功能规格
 
-**说明**：计划与规格完成后暂停评审；本阶段不生成任务、不创建迁移、不修改 API 或移动端代码。
+**说明**：本计划已实现并通过后端、PostgreSQL 和契约测试。Mailpit 镜像因本机 Docker Hub
+网络超时未完成拉取；SMTP 适配器由内存 Mailer 测试覆盖，待网络恢复后补实际邮件 UI 验收。
 
 ## 摘要
 
@@ -87,7 +88,8 @@ apps/api/
 │   │   ├── auth.service.ts
 │   │   ├── auth.repository.ts
 │   │   ├── auth.crypto.ts
-│   │   ├── auth.middleware.ts
+│   │   ├── auth.context.ts
+│   │   ├── auth.plugin.ts
 │   │   └── mailer.ts
 │   └── scripts/
 │       └── invite.ts
@@ -151,7 +153,11 @@ docker-compose.yml
 - `AUTH_OTP_TTL_SECONDS=600`
 - `AUTH_OTP_MAX_ATTEMPTS=5`
 - `AUTH_OTP_RESEND_SECONDS=60`
+- `AUTH_OTP_HOURLY_LIMIT=5`
+- `AUTH_IP_RATE_MAX=60`
+- `AUTH_IP_RATE_WINDOW_SECONDS=60`
 - `AUTH_INVITE_TTL_DAYS=7`
+- `AUTH_SESSION_TOUCH_SECONDS=900`
 - `CURRENT_PRIVACY_VERSION`
 - `SMTP_HOST`、`SMTP_PORT`、`SMTP_SECURE`、`SMTP_USER`、`SMTP_PASSWORD`、`MAIL_FROM`
 
@@ -176,6 +182,8 @@ docker-compose.yml
 - API 测试：受邀挑战、未受邀同形响应、隐式邮件适配器、隐私版本错误、无会话/坏会话访问。
 - 数据库集成测试：邀请签发与撤销、OTP 过期/尝试上限/单次消费、并发验证只成功一次、多设备
   会话、当前会话撤销、禁用用户拒绝和邮箱唯一性。
+- 将 `test:db` 改为运行全部 `*.integration.test.ts`；CI 数据库作业必须实际执行认证集成测试，
+  不能只运行基座迁移测试。
 - 每个数据库测试继续使用唯一 schema，结束后强制清理。
 - 日志测试确认 Authorization、OTP、SMTP 密码不会出现在结构化日志中。
 

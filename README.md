@@ -39,6 +39,8 @@ pnpm toolchain:check
 
 ```powershell
 $env:DATABASE_URL = 'postgresql://linger:linger@localhost:5432/linger'
+$env:AUTH_OTP_PEPPER = 'local-development-only-pepper-at-least-32-characters'
+$env:CURRENT_PRIVACY_VERSION = '2026-12-11'
 pnpm dev:api
 ```
 
@@ -48,6 +50,28 @@ pnpm dev:api
 - `GET http://localhost:3000/api/v1/health/ready` 返回符合 RFC 9457 的 `503` Problem Details。
 
 开发环境的 OpenAPI 文档位于 `http://localhost:3000/api/v1/docs`。
+
+## 邀请制认证
+
+维护者通过 CLI 签发、查看和撤销邀请：
+
+```powershell
+pnpm invite:create -- --email user@example.com
+pnpm invite:list -- --status issued
+pnpm invite:revoke -- --id invitation-id
+```
+
+认证接口：
+
+- `POST /api/v1/email-verification-challenges`
+- `POST /api/v1/sessions`
+- `GET /api/v1/users/me`
+- `DELETE /api/v1/sessions/current`
+
+登录使用邮箱一次性验证码和可撤销 Bearer 会话。当前版本不包含密码、公开注册或 JWT。
+
+本地邮件由 Mailpit 捕获。执行 `pnpm db:up` 后，Mailpit Web UI 位于
+`http://localhost:8025`。
 
 ## 启动数据库
 
@@ -104,6 +128,9 @@ CI 使用同一质量门禁，并额外启动 PostgreSQL 19/pgvector 服务，�
 | `pnpm dev:mobile`    | 启动 Expo 开发服务器     |
 | `pnpm test`          | 运行契约和 API 测试      |
 | `pnpm build`         | 构建共享契约和 API       |
+| `pnpm invite:create` | 签发邀请                 |
+| `pnpm invite:list`   | 查看邀请                 |
+| `pnpm invite:revoke` | 撤销邀请                 |
 | `pnpm mobile:doctor` | 检查 Expo 工程           |
 | `pnpm mobile:export` | 导出 Android 与 iOS 资源 |
 | `pnpm verify`        | 执行本地完整基座验证     |
@@ -111,7 +138,8 @@ CI 使用同一质量门禁，并额外启动 PostgreSQL 19/pgvector 服务，�
 
 ## 当前边界
 
-- 不包含认证和用户数据。
+- 包含邀请制邮箱 OTP 认证、可撤销会话和当前用户接口。
+- 不包含密码、公开注册、JWT 或 refresh token。
 - 不创建日记、修订、附件、地点、检索或 AI 数据表。
 - 不包含业务页面、地图、媒体或编辑器依赖。
 - 移动端是只有一个启动界面的空壳。
