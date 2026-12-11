@@ -15,6 +15,11 @@ services:
       timeout: 3s
       retries: 10
       start_period: 5s
+  mailpit:
+    image: axllent/mailpit:v1.34.1
+    ports:
+      - '1025:1025'
+      - '8025:8025'
 
 volumes:
   linger-pgdata:

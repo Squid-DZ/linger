@@ -1,10 +1,27 @@
-import { loadConfig } from './core/config/env.js';
+import { loadAuthConfig, loadConfig } from './core/config/env.js';
 import { createDatabase } from './core/db/database.js';
 import { createApp } from './core/http/app.js';
+import { AuthRepository } from './features/auth/auth.repository.js';
+import { AuthService } from './features/auth/auth.service.js';
+import { SmtpMailer } from './features/auth/mailer.js';
 
 const config = loadConfig();
+const authConfig = loadAuthConfig();
 const database = createDatabase(config.DATABASE_URL);
-const app = await createApp({ config, database });
+const authService = new AuthService({
+  repository: new AuthRepository(database.pool),
+  mailer: new SmtpMailer(authConfig),
+  config: authConfig,
+});
+const app = await createApp({
+  config,
+  database,
+  auth: {
+    service: authService,
+    ipRateMax: authConfig.AUTH_IP_RATE_MAX,
+    ipRateWindowMs: authConfig.AUTH_IP_RATE_WINDOW_SECONDS * 1_000,
+  },
+});
 
 let shuttingDown = false;
 

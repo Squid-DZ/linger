@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { problemDetailsSchema } from '@linger/contracts';
+import rateLimit from '@fastify/rate-limit';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
 import Fastify, { type FastifyError } from 'fastify';
@@ -12,13 +13,30 @@ import {
 } from 'fastify-type-provider-zod';
 
 import { healthRoutes } from '../../features/health/health.routes.js';
+import { AuthError } from '../../features/auth/auth.errors.js';
+import { createAuthGuard } from '../../features/auth/auth.plugin.js';
+import { authRoutes } from '../../features/auth/auth.routes.js';
+import type { AuthService } from '../../features/auth/auth.service.js';
 import type { AppConfig } from '../config/env.js';
 import type { DatabaseProbe } from '../db/database.js';
 
 export interface CreateAppOptions {
   config: AppConfig;
   database?: DatabaseProbe | undefined;
+  auth?: {
+    service: AuthService;
+    ipRateMax: number;
+    ipRateWindowMs: number;
+  };
 }
+
+export const authLogRedactionPaths = [
+  'req.headers.authorization',
+  'req.headers.cookie',
+  'code',
+  'password',
+  'SMTP_PASSWORD',
+] as const;
 
 function requestId(request: { headers: Record<string, string | string[] | undefined> }): string {
   const incoming = request.headers['x-request-id'];
@@ -30,13 +48,14 @@ function requestId(request: { headers: Record<string, string | string[] | undefi
     : randomUUID();
 }
 
-export async function createApp({ config, database }: CreateAppOptions) {
+export async function createApp({ config, database, auth }: CreateAppOptions) {
   const app = Fastify({
     logger:
       config.NODE_ENV === 'test'
         ? false
         : {
             level: config.LOG_LEVEL,
+            redact: [...authLogRedactionPaths],
           },
     genReqId: requestId,
   }).withTypeProvider<ZodTypeProvider>();
@@ -57,6 +76,14 @@ export async function createApp({ config, database }: CreateAppOptions) {
         version: '1.0.0',
       },
       servers: [{ url: '/api/v1' }],
+      components: {
+        securitySchemes: {
+          bearerAuth: {
+            type: 'http',
+            scheme: 'bearer',
+          },
+        },
+      },
     },
     transform: jsonSchemaTransform,
   });
@@ -64,6 +91,28 @@ export async function createApp({ config, database }: CreateAppOptions) {
   if (config.NODE_ENV !== 'production') {
     await app.register(swaggerUi, {
       routePrefix: '/api/v1/docs',
+    });
+  }
+
+  if (auth) {
+    await app.register(rateLimit, {
+      global: false,
+      errorResponseBuilder: (request) => ({
+        type: 'urn:linger:problem:rate-limited',
+        title: '请求过于频繁',
+        status: 429,
+        detail: '请稍后再试',
+        instance: request.url,
+        code: 'rate_limited',
+        requestId: request.id,
+      }),
+    });
+    await app.register(authRoutes, {
+      prefix: '/api/v1',
+      service: auth.service,
+      guard: createAuthGuard(auth.service),
+      ipRateMax: auth.ipRateMax,
+      ipRateWindowMs: auth.ipRateWindowMs,
     });
   }
 
@@ -90,6 +139,41 @@ export async function createApp({ config, database }: CreateAppOptions) {
   );
 
   app.setErrorHandler((error: FastifyError, request, reply) => {
+    const authError = error as FastifyError & Partial<AuthError>;
+    if (error instanceof AuthError || authError.isAuthError === true) {
+      return reply
+        .code(authError.status ?? 401)
+        .type('application/problem+json')
+        .send(
+          problemDetailsSchema.parse({
+            type: `urn:linger:problem:${(authError.code ?? 'unauthenticated').replaceAll('_', '-')}`,
+            title: authError.title ?? '需要登录',
+            status: authError.status ?? 401,
+            detail: authError.detail ?? '当前会话无效或已过期',
+            instance: request.url,
+            code: authError.code ?? 'unauthenticated',
+            requestId: request.id,
+          }),
+        );
+    }
+
+    if (error.statusCode === 429) {
+      return reply
+        .code(429)
+        .type('application/problem+json')
+        .send(
+          problemDetailsSchema.parse({
+            type: 'urn:linger:problem:rate-limited',
+            title: '请求过于频繁',
+            status: 429,
+            detail: '请稍后再试',
+            instance: request.url,
+            code: 'rate_limited',
+            requestId: request.id,
+          }),
+        );
+    }
+
     if (error.validation) {
       return reply
         .code(400)
