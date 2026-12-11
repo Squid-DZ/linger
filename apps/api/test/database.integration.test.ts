@@ -30,6 +30,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL 19 与迁移', () => {
 
       const first = await runMigrations(schemaPool, migrationsDirectory);
       expect(first.applied).toContain('0000_enable_pgvector.sql');
+      expect(first.applied).toContain('0001_invite_auth.sql');
 
       const migrationLedger = await schemaPool.query<{ exists: boolean }>(
         "SELECT to_regclass(format('%I._linger_migrations', $1::text)) IS NOT NULL AS exists",
@@ -40,6 +41,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL 19 与迁移', () => {
       const second = await runMigrations(schemaPool, migrationsDirectory);
       expect(second.applied).toHaveLength(0);
       expect(second.skipped).toContain('0000_enable_pgvector.sql');
+      expect(second.skipped).toContain('0001_invite_auth.sql');
 
       const extension = await adminPool.query<{ extversion: string }>(
         "SELECT extversion FROM pg_extension WHERE extname = 'vector'",

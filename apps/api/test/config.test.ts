@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { loadConfig } from '../src/core/config/env.js';
+import { loadAuthConfig, loadConfig } from '../src/core/config/env.js';
 
 describe('环境配置', () => {
   it('使用安全的本地默认值', () => {
@@ -51,5 +51,32 @@ describe('环境配置', () => {
 
     expect(message).toMatch(/PORT/);
     expect(message).not.toContain('secret');
+  });
+});
+
+describe('认证配置', () => {
+  it('使用安全默认值并要求 pepper', () => {
+    expect(() => loadAuthConfig({})).toThrow(/AUTH_OTP_PEPPER/);
+
+    const config = loadAuthConfig({
+      AUTH_OTP_PEPPER: 'x'.repeat(32),
+      CURRENT_PRIVACY_VERSION: '2026-12-11',
+    });
+
+    expect(config.AUTH_OTP_MAX_ATTEMPTS).toBe(5);
+    expect(config.SMTP_SECURE).toBe(false);
+  });
+
+  it('接受 SMTP 和限流覆盖值', () => {
+    const config = loadAuthConfig({
+      AUTH_OTP_PEPPER: 'x'.repeat(32),
+      CURRENT_PRIVACY_VERSION: '2026-12-11',
+      AUTH_IP_RATE_MAX: '10',
+      SMTP_HOST: 'mail.example.test',
+      SMTP_SECURE: 'true',
+    });
+
+    expect(config.AUTH_IP_RATE_MAX).toBe(10);
+    expect(config.SMTP_SECURE).toBe(true);
   });
 });
