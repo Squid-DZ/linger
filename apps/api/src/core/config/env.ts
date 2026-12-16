@@ -1,4 +1,16 @@
+import { existsSync } from 'node:fs';
+import { loadEnvFile } from 'node:process';
+
 import { z } from 'zod';
+
+// src 和 dist 的目录层级相同，按模块位置定位仓库根目录。
+const rootEnvFile = new URL('../../../../../.env', import.meta.url);
+function runtimeEnvironment(): NodeJS.ProcessEnv {
+  if (existsSync(rootEnvFile)) {
+    loadEnvFile(rootEnvFile);
+  }
+  return process.env;
+}
 
 const logLevels = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
 
@@ -41,7 +53,7 @@ const authConfigSchema = z
 
 export type AuthConfig = z.infer<typeof authConfigSchema>;
 
-export function loadConfig(environment: NodeJS.ProcessEnv = process.env): AppConfig {
+export function loadConfig(environment: NodeJS.ProcessEnv = runtimeEnvironment()): AppConfig {
   const result = configSchema.safeParse({
     NODE_ENV: environment.NODE_ENV,
     HOST: environment.HOST,
@@ -60,7 +72,7 @@ export function loadConfig(environment: NodeJS.ProcessEnv = process.env): AppCon
   return result.data;
 }
 
-export function loadAuthConfig(environment: NodeJS.ProcessEnv = process.env): AuthConfig {
+export function loadAuthConfig(environment: NodeJS.ProcessEnv = runtimeEnvironment()): AuthConfig {
   const result = authConfigSchema.safeParse({
     AUTH_OTP_PEPPER: environment.AUTH_OTP_PEPPER,
     AUTH_SESSION_TTL_DAYS: environment.AUTH_SESSION_TTL_DAYS,
