@@ -25,7 +25,7 @@ export class AuthError extends Error {
       'invalid_credentials',
       401,
       '认证失败',
-      '验证码无效、已过期或当前邮箱不可用于登录',
+      '凭据无效、已过期或当前操作不可用',
     );
   }
 

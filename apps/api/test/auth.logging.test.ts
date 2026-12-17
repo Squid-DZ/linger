@@ -10,6 +10,10 @@ describe('认证日志安全', () => {
         'req.headers.cookie',
         'code',
         'password',
+        'registrationToken',
+        'invitationCode',
+        'sessionToken',
+        'req.body',
         'SMTP_PASSWORD',
       ]),
     );

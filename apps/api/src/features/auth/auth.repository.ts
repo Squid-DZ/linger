@@ -1,12 +1,14 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 
 import type { Pool, PoolClient, QueryResultRow } from 'pg';
 
+import { digestSessionToken } from './auth.crypto.js';
 import { AuthError } from './auth.errors.js';
 
 export interface AuthUserRecord extends QueryResultRow {
   id: string;
   email: string;
+  nickname: string;
   status: 'active' | 'disabled';
   privacy_consent_version: string;
   created_at: Date;
@@ -15,7 +17,7 @@ export interface AuthUserRecord extends QueryResultRow {
 
 interface InvitationRow extends QueryResultRow {
   id: string;
-  email: string;
+  email: string | null;
   source: string;
   status: 'issued' | 'accepted' | 'revoked' | 'expired';
   expires_at: Date;
@@ -28,7 +30,6 @@ interface InvitationRow extends QueryResultRow {
 interface ChallengeRow extends QueryResultRow {
   id: string;
   email: string;
-  invitation_id: string | null;
   otp_digest: string;
   attempts: number;
   expires_at: Date;
@@ -42,11 +43,6 @@ interface SessionUserRow extends AuthUserRecord {
   session_last_seen_at: Date | null;
 }
 
-export interface Eligibility {
-  activeUserId: string | null;
-  invitationId: string | null;
-}
-
 export interface ChallengePolicy {
   lastCreatedAt: Date | null;
   hourlyCount: number;
@@ -57,24 +53,21 @@ export interface IssuedChallenge {
   expiresAt: Date;
 }
 
-export interface ChallengeSessionInput {
-  email: string;
-  privacyConsentVersion: string;
+export interface SessionInput {
   sessionTokenDigest: string;
   sessionExpiresAt: Date;
+  now: Date;
+}
+export interface ChallengeInput {
+  email: string;
   maxAttempts: number;
   now: Date;
   verifyOtp(challengeId: string, digest: string): boolean;
 }
 
-export type ChallengeSessionResult =
-  | { outcome: 'ok'; sessionId: string; user: AuthUserRecord }
-  | { outcome: 'invalid' }
-  | { outcome: 'disabled' };
-
 export interface InvitationView {
   id: string;
-  email: string;
+  email: string | null;
   source: string;
   status: InvitationRow['status'];
   effectiveStatus: InvitationRow['status'];
@@ -88,6 +81,7 @@ export class AuthRepository {
   constructor(private readonly pool: Pool) {}
 
   async issueChallenge(input: {
+    purpose: 'login' | 'register';
     email: string;
     expiresAt: Date;
     now: Date;
@@ -109,110 +103,181 @@ export class AuthRepository {
         throw AuthError.rateLimited();
       }
 
-      const eligibility = await this.findEligibility(input.email, client);
-      if (!eligibility.activeUserId && !eligibility.invitationId) {
-        return null;
-      }
-
+      // 即使不投递也记录冷却，避免重复请求通过限流状态探测账号。
+      const user = await client.query<{ status: AuthUserRecord['status'] }>(
+        'SELECT status FROM users WHERE email=$1',
+        [input.email],
+      );
+      const canSend =
+        input.purpose === 'register' ? !user.rowCount : user.rows[0]?.status === 'active';
       const id = randomUUID();
       const otpDigest = input.digestOtp(id);
       await client.query(
         `INSERT INTO email_verification_challenges
-          (id, email, invitation_id, otp_digest, attempts, expires_at, created_at)
-         VALUES ($1, $2, $3, $4, 0, $5, $6)`,
-        [id, input.email, eligibility.invitationId, otpDigest, input.expiresAt, input.now],
+          (id, email, purpose, otp_digest, attempts, expires_at, created_at, consumed_at)
+         VALUES ($1, $2, $3, $4, 0, $5, $6, $7)`,
+        [
+          id,
+          input.email,
+          input.purpose,
+          otpDigest,
+          input.expiresAt,
+          input.now,
+          canSend ? null : input.now,
+        ],
       );
 
-      return { id, expiresAt: input.expiresAt };
+      return canSend ? { id, expiresAt: input.expiresAt } : null;
     });
   }
 
-  async createSessionFromChallenge(input: ChallengeSessionInput): Promise<ChallengeSessionResult> {
-    return this.transaction(async (client) => {
-      const challengeResult = await client.query<ChallengeRow>(
-        `SELECT id, email, invitation_id, otp_digest, attempts, expires_at, consumed_at, created_at
+  // 错误次数必须随事务提交，业务失败由调用方在提交后转换为认证错误。
+  private async consumeChallenge(
+    client: PoolClient,
+    input: ChallengeInput,
+    purpose: 'login' | 'register',
+  ): Promise<boolean> {
+    const challengeResult = await client.query<ChallengeRow>(
+      `SELECT id, email, otp_digest, attempts, expires_at, consumed_at, created_at
          FROM email_verification_challenges
-         WHERE email = $1
+         WHERE email = $1 AND purpose=$2
          ORDER BY created_at DESC
          LIMIT 1
          FOR UPDATE`,
-        [input.email],
-      );
-      const challenge = challengeResult.rows[0];
+      [input.email, purpose],
+    );
+    const challenge = challengeResult.rows[0];
 
-      if (
-        !challenge ||
-        challenge.consumed_at ||
-        challenge.expires_at <= input.now ||
-        challenge.attempts >= input.maxAttempts
-      ) {
-        return { outcome: 'invalid' };
-      }
+    if (
+      !challenge ||
+      challenge.consumed_at ||
+      challenge.expires_at <= input.now ||
+      challenge.attempts >= input.maxAttempts
+    ) {
+      return false;
+    }
 
-      if (!input.verifyOtp(challenge.id, challenge.otp_digest)) {
-        await client.query(
-          `UPDATE email_verification_challenges
+    if (!input.verifyOtp(challenge.id, challenge.otp_digest)) {
+      await client.query(
+        `UPDATE email_verification_challenges
            SET attempts = attempts + 1,
                consumed_at = CASE WHEN attempts + 1 >= $3 THEN $2 ELSE consumed_at END
            WHERE id = $1`,
-          [challenge.id, input.now, input.maxAttempts],
-        );
-        return { outcome: 'invalid' };
-      }
-
-      let user = await this.findUserForUpdate(client, input.email);
-      if (user?.status === 'disabled') {
-        return { outcome: 'disabled' };
-      }
-
-      if (!user) {
-        if (!challenge.invitation_id) {
-          return { outcome: 'invalid' };
-        }
-
-        const invitation = await this.findInvitationForUpdate(client, challenge.invitation_id);
-        if (!invitation || invitation.email !== input.email || invitation.expires_at <= input.now) {
-          return { outcome: 'invalid' };
-        }
-
-        const userId = randomUUID();
-        const inserted = await client.query<AuthUserRecord>(
-          `INSERT INTO users
-            (id, email, status, privacy_consent_version, created_at, updated_at)
-           VALUES ($1, $2, 'active', $3, $4, $4)
-           RETURNING id, email, status, privacy_consent_version, created_at, updated_at`,
-          [userId, input.email, input.privacyConsentVersion, input.now],
-        );
-        user = inserted.rows[0]!;
-
-        await client.query(
-          `UPDATE invitations
-           SET status = 'accepted', accepted_at = $2, updated_at = $2
-           WHERE id = $1`,
-          [invitation.id, input.now],
-        );
-      }
-
-      const consumed = await client.query(
-        `UPDATE email_verification_challenges
-         SET consumed_at = $2
-         WHERE id = $1 AND consumed_at IS NULL`,
-        [challenge.id, input.now],
+        [challenge.id, input.now, input.maxAttempts],
       );
-      if (consumed.rowCount !== 1) {
-        return { outcome: 'invalid' };
-      }
+      return false;
+    }
 
-      const sessionId = randomUUID();
-      await client.query(
-        `INSERT INTO sessions
-          (id, user_id, token_digest, expires_at, created_at)
-         VALUES ($1, $2, $3, $4, $5)`,
-        [sessionId, user.id, input.sessionTokenDigest, input.sessionExpiresAt, input.now],
+    await client.query('UPDATE email_verification_challenges SET consumed_at=$2 WHERE id=$1', [
+      challenge.id,
+      input.now,
+    ]);
+    return true;
+  }
+
+  // 验证阶段只签发资格，不占用邀请码。
+  async verifyRegistration(
+    input: ChallengeInput,
+    invitationDigest: string,
+    tokenDigest: string,
+    expiresAt: Date,
+  ) {
+    return this.transaction(async (client) => {
+      if (!(await this.consumeChallenge(client, input, 'register'))) return false;
+      const result = await client.query(
+        `INSERT INTO registration_verifications(token_digest,email,invitation_id,expires_at)
+         SELECT $1, $2, id, $3 FROM invitations
+         WHERE code_digest = $4 AND status = 'issued' AND expires_at > $5
+           AND NOT EXISTS (SELECT 1 FROM users WHERE email = $2)`,
+        [tokenDigest, input.email, expiresAt, invitationDigest, input.now],
       );
-
-      return { outcome: 'ok', sessionId, user };
+      return result.rowCount === 1;
     });
+  }
+
+  // 锁定资格和邀请码后才插入账号，任一约束失败均回滚。
+  async register(input: SessionInput, tokenDigest: string, passwordHash: string, consent: string) {
+    return this.transaction(async (client) => {
+      const grant = (
+        await client.query<{ email: string; invitation_id: string }>(
+          `SELECT g.email, g.invitation_id
+           FROM registration_verifications g
+           JOIN invitations i ON i.id = g.invitation_id
+           WHERE g.token_digest = $1 AND g.consumed_at IS NULL AND g.expires_at > $2
+             AND i.status = 'issued' AND i.expires_at > $2
+           FOR UPDATE OF g, i`,
+          [tokenDigest, input.now],
+        )
+      ).rows[0];
+      if (!grant) throw AuthError.invalidCredentials();
+      // 不同邀请码仍可能竞争同一邮箱，由唯一约束裁决。
+      const user = (
+        await client.query<AuthUserRecord>(
+          `INSERT INTO users
+            (id, email, nickname, password_hash, status, privacy_consent_version, created_at, updated_at)
+           VALUES ($1, $2, $2, $3, 'active', $4, $5, $5) ON CONFLICT(email) DO NOTHING
+           RETURNING id, email, nickname, status, privacy_consent_version, created_at, updated_at`,
+          [randomUUID(), grant.email, passwordHash, consent, input.now],
+        )
+      ).rows[0];
+      if (!user) throw AuthError.invalidCredentials();
+      await client.query(
+        "UPDATE invitations SET status='accepted',accepted_at=$2,updated_at=$2,accepted_by=$3 WHERE id=$1",
+        [grant.invitation_id, input.now, user.id],
+      );
+      await client.query(
+        'UPDATE registration_verifications SET consumed_at=$2 WHERE token_digest=$1',
+        [tokenDigest, input.now],
+      );
+      return this.insertSession(client, input, user);
+    });
+  }
+
+  async findPasswordHash(email: string): Promise<string | null> {
+    const result = await this.pool.query<{ password_hash: string | null }>(
+      'SELECT password_hash FROM users WHERE email=$1',
+      [email],
+    );
+    return result.rows[0]?.password_hash ?? null;
+  }
+
+  // 密码派生不持有数据库锁，写入前重新确认凭据仍匹配。
+  async login(
+    input: SessionInput,
+    credential: ChallengeInput | { email: string; passwordHash: string },
+  ) {
+    return this.transaction(async (client) => {
+      if ('verifyOtp' in credential && !(await this.consumeChallenge(client, credential, 'login')))
+        return null;
+      const user = (
+        await client.query<AuthUserRecord>(
+          `SELECT id,email,nickname,status,privacy_consent_version,created_at,updated_at FROM users
+      WHERE email=$1 AND ($2::text IS NULL OR password_hash=$2) FOR UPDATE`,
+          [credential.email, 'passwordHash' in credential ? credential.passwordHash : null],
+        )
+      ).rows[0];
+      if (!user) return null;
+      if (user.status === 'disabled') throw AuthError.accountDisabled();
+      return this.insertSession(client, input, user);
+    });
+  }
+
+  private async insertSession(client: PoolClient, input: SessionInput, user: AuthUserRecord) {
+    await client.query(
+      'INSERT INTO sessions(id,user_id,token_digest,expires_at,created_at) VALUES ($1,$2,$3,$4,$5)',
+      [randomUUID(), user.id, input.sessionTokenDigest, input.sessionExpiresAt, input.now],
+    );
+    return user;
+  }
+
+  async updateNickname(userId: string, nickname: string) {
+    const result = await this.pool.query<AuthUserRecord>(
+      `UPDATE users SET nickname=$2,updated_at=now() WHERE id=$1 AND status='active'
+    RETURNING id,email,nickname,status,privacy_consent_version,created_at,updated_at`,
+      [userId, nickname],
+    );
+    if (!result.rows[0]) throw AuthError.unauthenticated();
+    return result.rows[0];
   }
 
   async findValidSession(
@@ -220,7 +285,7 @@ export class AuthRepository {
   ): Promise<(AuthUserRecord & { session_id: string; session_expires_at: Date }) | null> {
     const result = await this.pool.query<SessionUserRow>(
       `SELECT s.id AS session_id, s.expires_at AS session_expires_at, s.last_seen_at AS session_last_seen_at,
-              u.id, u.email, u.status, u.privacy_consent_version, u.created_at, u.updated_at
+              u.id, u.email, u.nickname, u.status, u.privacy_consent_version, u.created_at, u.updated_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token_digest = $1
@@ -250,45 +315,17 @@ export class AuthRepository {
     );
   }
 
-  async createInvitation(input: {
-    email: string;
-    source: string;
-    expiresAt: Date;
-    now: Date;
-  }): Promise<{ invitation: InvitationView; reused: boolean }> {
-    return this.transaction(async (client) => {
-      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-        `linger:invite:${input.email}`,
-      ]);
-
-      const existing = await client.query<InvitationRow>(
-        `SELECT id, email, source, status, expires_at, accepted_at, revoked_at, created_at, updated_at
-         FROM invitations
-         WHERE email = $1 AND status = 'issued' AND expires_at > $2
-         FOR UPDATE`,
-        [input.email, input.now],
-      );
-      if (existing.rows[0]) {
-        return { invitation: this.toInvitationView(existing.rows[0], input.now), reused: true };
-      }
-
-      await client.query(
-        `UPDATE invitations
-         SET status = 'expired', updated_at = $2
-         WHERE email = $1 AND status = 'issued' AND expires_at <= $2`,
-        [input.email, input.now],
-      );
-
-      const id = randomUUID();
-      const inserted = await client.query<InvitationRow>(
-        `INSERT INTO invitations
-          (id, email, source, status, expires_at, created_at, updated_at)
-         VALUES ($1, $2, $3, 'issued', $4, $5, $5)
-         RETURNING id, email, source, status, expires_at, accepted_at, revoked_at, created_at, updated_at`,
-        [id, input.email, input.source, input.expiresAt, input.now],
-      );
-      return { invitation: this.toInvitationView(inserted.rows[0]!, input.now), reused: false };
-    });
+  // 只有首次签发返回明文，列表和撤销均使用公开 ID。
+  async createInvitation(input: { source: string; expiresAt: Date; now: Date }) {
+    const invitationCode = randomBytes(12).toString('base64url');
+    const result = await this.pool.query<InvitationRow>(
+      `INSERT INTO invitations
+    (id,code_digest,source,status,expires_at,created_at,updated_at)
+    VALUES($1,$2,$3,'issued',$4,$5,$5)
+    RETURNING id,email,source,status,expires_at,accepted_at,revoked_at,created_at,updated_at`,
+      [randomUUID(), digestSessionToken(invitationCode), input.source, input.expiresAt, input.now],
+    );
+    return { invitation: this.toInvitationView(result.rows[0]!, input.now), invitationCode };
   }
 
   async listInvitations(status?: InvitationRow['status']): Promise<InvitationView[]> {
@@ -326,52 +363,6 @@ export class AuthRepository {
       lastCreatedAt: result.rows[0]?.last_created_at ?? null,
       hourlyCount: result.rows[0]?.hourly_count ?? 0,
     };
-  }
-
-  private async findEligibility(email: string, client: PoolClient): Promise<Eligibility> {
-    const result = await client.query<{
-      active_user_id: string | null;
-      invitation_id: string | null;
-    }>(
-      `SELECT
-         (SELECT id FROM users WHERE email = $1 AND status = 'active') AS active_user_id,
-         (SELECT id FROM invitations
-          WHERE email = $1 AND status = 'issued' AND expires_at > now()
-          LIMIT 1) AS invitation_id`,
-      [email],
-    );
-    return {
-      activeUserId: result.rows[0]?.active_user_id ?? null,
-      invitationId: result.rows[0]?.invitation_id ?? null,
-    };
-  }
-
-  private async findUserForUpdate(
-    client: PoolClient,
-    email: string,
-  ): Promise<AuthUserRecord | null> {
-    const result = await client.query<AuthUserRecord>(
-      `SELECT id, email, status, privacy_consent_version, created_at, updated_at
-       FROM users
-       WHERE email = $1
-       FOR UPDATE`,
-      [email],
-    );
-    return result.rows[0] ?? null;
-  }
-
-  private async findInvitationForUpdate(
-    client: PoolClient,
-    id: string,
-  ): Promise<InvitationRow | null> {
-    const result = await client.query<InvitationRow>(
-      `SELECT id, email, source, status, expires_at, accepted_at, revoked_at, created_at, updated_at
-       FROM invitations
-       WHERE id = $1 AND status = 'issued'
-       FOR UPDATE`,
-      [id],
-    );
-    return result.rows[0] ?? null;
   }
 
   private toInvitationView(row: InvitationRow, now: Date): InvitationView {

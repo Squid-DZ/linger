@@ -3,6 +3,7 @@ import nodemailer, { type Transporter } from 'nodemailer';
 import type { AuthConfig } from '../../core/config/env.js';
 
 export interface VerificationCodeMail {
+  purpose?: 'login' | 'register';
   to: string;
   code: string;
   expiresAt: Date;
@@ -34,12 +35,13 @@ export class SmtpMailer implements Mailer {
   }
 
   async sendVerificationCode(mail: VerificationCodeMail): Promise<void> {
+    const action = mail.purpose === 'register' ? '注册' : '登录';
     await this.transporter.sendMail({
       from: this.from,
       to: mail.to,
-      subject: 'Linger 登录验证码',
+      subject: `Linger ${action}验证码`,
       text: [
-        '你的 Linger 登录验证码是：',
+        `你的 Linger ${action}验证码是：`,
         '',
         mail.code,
         '',

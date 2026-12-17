@@ -35,6 +35,12 @@ export const authLogRedactionPaths = [
   'req.headers.cookie',
   'code',
   'password',
+  'passwordHash',
+  'registrationToken',
+  'invitationCode',
+  'sessionToken',
+  'req.body',
+  'body',
   'SMTP_PASSWORD',
 ] as const;
 
@@ -94,33 +100,7 @@ export async function createApp({ config, database, auth }: CreateAppOptions) {
     });
   }
 
-  if (auth) {
-    await app.register(rateLimit, {
-      global: false,
-      errorResponseBuilder: (request) => ({
-        type: 'urn:linger:problem:rate-limited',
-        title: '请求过于频繁',
-        status: 429,
-        detail: '请稍后再试',
-        instance: request.url,
-        code: 'rate_limited',
-        requestId: request.id,
-      }),
-    });
-    await app.register(authRoutes, {
-      prefix: '/api/v1',
-      service: auth.service,
-      guard: createAuthGuard(auth.service),
-      ipRateMax: auth.ipRateMax,
-      ipRateWindowMs: auth.ipRateWindowMs,
-    });
-  }
-
-  await app.register(healthRoutes, {
-    prefix: '/api/v1',
-    database,
-  });
-
+  // 子插件在注册时继承错误处理器，必须先安装，避免校验失败被错误序列化为 500。
   app.setNotFoundHandler(async (request, reply) =>
     reply
       .code(404)
@@ -207,6 +187,25 @@ export async function createApp({ config, database, auth }: CreateAppOptions) {
           requestId: request.id,
         }),
       );
+  });
+
+  if (auth) {
+    await app.register(rateLimit, {
+      global: false,
+      errorResponseBuilder: () => AuthError.rateLimited(),
+    });
+    await app.register(authRoutes, {
+      prefix: '/api/v1',
+      service: auth.service,
+      guard: createAuthGuard(auth.service),
+      ipRateMax: auth.ipRateMax,
+      ipRateWindowMs: auth.ipRateWindowMs,
+    });
+  }
+
+  await app.register(healthRoutes, {
+    prefix: '/api/v1',
+    database,
   });
 
   return app;

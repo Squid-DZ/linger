@@ -1,5 +1,3 @@
-import { normalizedEmailSchema } from '@linger/contracts';
-
 import { loadConfig } from '../core/config/env.js';
 import { createDatabase } from '../core/db/database.js';
 import { AuthRepository } from '../features/auth/auth.repository.js';
@@ -33,12 +31,7 @@ async function main(): Promise<void> {
 
   try {
     if (command === 'create') {
-      const email = readOption(args, 'email');
-      if (!email) {
-        throw new Error('缺少 --email');
-      }
-      const normalizedEmail = normalizedEmailSchema.parse(email);
-
+      if (args.includes('--email')) throw new Error('邀请码不再绑定邮箱，请移除 --email');
       const ttlDays = Number(
         args.includes('--expires-in-days')
           ? readOption(args, 'expires-in-days')
@@ -50,12 +43,11 @@ async function main(): Promise<void> {
 
       const now = new Date();
       const result = await repository.createInvitation({
-        email: normalizedEmail,
         source: 'cli',
         expiresAt: new Date(now.getTime() + ttlDays * 24 * 60 * 60 * 1_000),
         now,
       });
-      writeJson({ ...result.invitation, reused: result.reused });
+      writeJson({ ...result.invitation, invitationCode: result.invitationCode });
       return;
     }
 

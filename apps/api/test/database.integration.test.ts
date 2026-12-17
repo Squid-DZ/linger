@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
@@ -28,9 +29,26 @@ describe.skipIf(!databaseUrl)('PostgreSQL 19 与迁移', () => {
       );
       expect(currentSchema.rows[0]?.schema).toBe(schemaName);
 
+      // 在独立 schema 中重建 002 的已有账号和未用邀请，验证真实升级路径。
+      await schemaPool.query(
+        await readFile(new URL('../drizzle/0001_invite_auth.sql', import.meta.url), 'utf8'),
+      );
+      await schemaPool.query(`CREATE TABLE _linger_migrations(name text primary key, applied_at timestamptz default now());
+      INSERT INTO _linger_migrations(name) VALUES ('0001_invite_auth.sql');
+      INSERT INTO users(id,email,status,privacy_consent_version,created_at,updated_at)
+      VALUES(gen_random_uuid(),'legacy@example.com','active','v1',now(),now());
+      INSERT INTO invitations(id,email,source,status,expires_at,created_at,updated_at)
+      VALUES(gen_random_uuid(),'old@example.com','cli','issued',now()+interval '1 day',now(),now())`);
       const first = await runMigrations(schemaPool, migrationsDirectory);
       expect(first.applied).toContain('0000_enable_pgvector.sql');
-      expect(first.applied).toContain('0001_invite_auth.sql');
+      expect(first.skipped).toContain('0001_invite_auth.sql');
+      expect((await schemaPool.query('SELECT nickname,password_hash FROM users')).rows).toEqual([
+        { nickname: 'legacy@example.com', password_hash: null },
+      ]);
+      expect((await schemaPool.query('SELECT status FROM invitations')).rows).toEqual([
+        { status: 'revoked' },
+      ]);
+      expect(first.applied).toContain('0002_registration.sql');
 
       const migrationLedger = await schemaPool.query<{ exists: boolean }>(
         "SELECT to_regclass(format('%I._linger_migrations', $1::text)) IS NOT NULL AS exists",

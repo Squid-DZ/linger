@@ -56,19 +56,25 @@ pnpm dev:api
 维护者通过 CLI 签发、查看和撤销邀请：
 
 ```powershell
-pnpm invite:create -- --email user@example.com
+pnpm invite:create
 pnpm invite:list -- --status issued
 pnpm invite:revoke -- --id invitation-id
 ```
 
-认证接口：
+签发时仅显示一次 invitationCode，请私下交付。升级前先备份，停止旧服务后执行 `pnpm db:migrate`。迁移保留旧账号和会话，撤销未使用的旧邮箱邀请并使旧验证码失效，管理员需换发邀请码。旧账号继续使用验证码登录。
+
+认证接口详见[注册与登录契约](specs/003-invite-registration/contracts/http-api.md)。
+
+- `POST /api/v1/registration-verifications`
+- `POST /api/v1/users`
+- `PATCH /api/v1/users/me`
 
 - `POST /api/v1/email-verification-challenges`
 - `POST /api/v1/sessions`
 - `GET /api/v1/users/me`
 - `DELETE /api/v1/sessions/current`
 
-登录使用邮箱一次性验证码和可撤销 Bearer 会话。当前版本不包含密码、公开注册或 JWT。
+注册需要邮箱验证码和一次性邀请码。登录支持密码或邮箱验证码，退出登录仅撤销当前 Bearer 会话。
 
 本地邮件由 Mailpit 捕获。执行 `pnpm db:up` 后，Mailpit Web UI 位于
 `http://localhost:8025`。
@@ -138,7 +144,7 @@ CI 使用同一质量门禁，并额外启动 PostgreSQL 19/pgvector 服务，�
 
 ## 当前边界
 
-- 包含邀请制邮箱 OTP 认证、可撤销会话和当前用户接口。
+- 包含邀请码注册、密码和邮箱验证码登录、可撤销会话和当前用户接口。
 - 不包含密码、公开注册、JWT 或 refresh token。
 - 不创建日记、修订、附件、地点、检索或 AI 数据表。
 - 不包含业务页面、地图、媒体或编辑器依赖。

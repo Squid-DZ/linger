@@ -17,10 +17,10 @@ try {
     `SELECT table_name
      FROM information_schema.tables
      WHERE table_schema = 'public'
-       AND table_name IN ('users', 'invitations', 'email_verification_challenges', 'sessions')
+       AND table_name IN ('users', 'invitations', 'email_verification_challenges', 'sessions','registration_verifications')
      ORDER BY table_name`,
   );
-  if (authTables.rowCount !== 4) {
+  if (authTables.rowCount !== 5) {
     throw new Error('认证数据库表尚未完整迁移');
   }
 
